@@ -437,6 +437,14 @@ const norm = w => (w || '').trim().toLowerCase().replace(/\s+/g, ' ').normalize(
 // Chuẩn hóa vị trí dấu thanh: hoà = hòa, thuý = thúy
 const canonSyl = s => { let tone = ''; const b = (s || '').toLowerCase().normalize('NFD').replace(/[\u0300\u0301\u0303\u0309\u0323]/g, m => { tone = m; return ''; }).normalize('NFC'); return b + tone; };
 const canonW = w => w.split(' ').map(canonSyl).join(' ');
+// Tập từ đã dùng: so khớp theo dạng chuẩn (hoà/hòa, thuỷ/thủy... coi là một) nên không lọt từ đã dùng
+const _cwCache = new Map();
+const cwc = w => { let r = _cwCache.get(w); if (r === undefined) { r = canonW(w); _cwCache.set(w, r); } return r; };
+class CSet extends Set {
+  add(w) { return super.add(cwc(w)); }
+  has(w) { return super.has(cwc(w)); }
+  delete(w) { return super.delete(cwc(w)); }
+}
 const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
@@ -567,13 +575,16 @@ $('wd-say').onclick = () => { pickVoice(); speak(lastSayText || 'Chưa có gợi
 showSpeak();
 
 // ===== Trạng thái Nối Từ =====
-const used = new Set(), mine = new Set(), opp = new Set();
+let used = new CSet(); const mine = new Set(), opp = new Set();
+let usedBackup = null;   // khi một từ lạ (chuỗi mới chưa xác nhận) được hiển thị tạm, giữ used thật ở đây
+const restoreUsed = () => { if (usedBackup) { used = usedBackup; usedBackup = null; } };
 let curWord = '', lastT = 0, hist = [];
 let prevHist = [];
 let pending = null;
 const updCnt = () => { $('wd-my-n').textContent = mine.size; $('wd-opp-n').textContent = opp.size; };
 
 function doClear() {
+  restoreUsed();
   used.clear(); mine.clear(); opp.clear(); hist = []; prevHist = []; pending = null; updCnt(); renderHist();
   anchor = '';
   toast('Đã xóa', 'var(--warn)');
@@ -761,15 +772,18 @@ const isChain = (prev, n) => {
 };
 let anchor = '';
 function onWord(w) {
+  restoreUsed();
   const n = norm(w), valid = isVnWord(n);
   let chain = valid && !!anchor && isChain(anchor, n);
   if (chain) {
     pending = null;
   } else if (valid && anchor && pending && n !== pending.n && isChain(pending.n, n) && (knownWord(pending.n) || knownWord(n))) {
     if (hist.length) prevHist = hist;
+    const keepMine = [pending.n, n].filter(x => mine.has(x));   // giữ lại từ do mình chọn
     used.clear(); mine.clear(); opp.clear();
+    keepMine.forEach(x => mine.add(x));
     used.add(pending.n);
-    hist = [{ w: pending.w, n: pending.n, me: false }];
+    hist = [{ w: pending.w, n: pending.n, me: mine.has(pending.n) }];
     anchor = pending.n; pending = null; chain = true;
     toast('Chuỗi mới · đã lưu chuỗi trước', 'var(--warn)');
   } else if (valid && anchor && curWord && isChain(curWord, n) && !(pending && norm(curWord) === pending.n)) {
@@ -792,6 +806,8 @@ function onWord(w) {
     while (k > 0 && isChain(hist[k - 1].n, hist[k].n)) k--;
     hist = hist.slice(Math.max(k, hist.length - 30));
   }
+  // Từ lạ chưa nối được chuỗi cũ: gợi ý như chuỗi mới (không tính từ của chuỗi cũ), chưa đổi trạng thái thật
+  if (!chain && !start && valid && anchor && pending && pending.n === n) { usedBackup = used; used = new CSet(); used.add(n); }
   updCnt(); renderHist();
   $('wd-original').textContent = w;
   hidePreview();
@@ -1214,7 +1230,7 @@ function bestMove(word, u, oppMove, o) {
   return { best: list[0].w, list };
 }
 const AN_END = { 'opp-stuck': '🏁 Đối thủ hết nước nối: bạn thắng', 'me-stuck': '⚠ Bạn hết nước nối: bạn thua', limit: '… dừng ở 120 nước' };
-const an = { tok: 0, u0: new Set(), line: [], open: -1, done: false, end: '', title: '' };
+const an = { tok: 0, u0: new CSet(), line: [], open: -1, done: false, end: '', title: '' };
 function anDraw() {
   const mk = k => MARK[k] ? MARK[k] + ' ' : '';
   $('an-list').innerHTML = an.line.map((m, i) => {
@@ -1236,7 +1252,7 @@ function anDraw() {
 }
 function anStep(tok) {
   if (tok !== an.tok) return;
-  const u = new Set(an.u0); an.line.forEach(m => u.add(m.w));
+  const u = new CSet(an.u0); an.line.forEach(m => u.add(m.w));
   const last = an.line[an.line.length - 1], oppMove = last.me;
   const o = opts(last.w, u);
   if (!o.length) { an.done = true; an.end = oppMove ? 'opp-stuck' : 'me-stuck'; anDraw(); return; }
@@ -1247,7 +1263,7 @@ function anStep(tok) {
   setTimeout(() => anStep(tok), 0);
 }
 function openAnalysis(first, u0, title, alts) {
-  an.tok++; an.u0 = new Set(u0); an.title = title; an.open = -1; an.done = false; an.end = '';
+  an.tok++; an.u0 = new CSet(u0); an.title = title; an.open = -1; an.done = false; an.end = '';
   an.line = [{ w: first, me: true, alts: alts || null }];
   anOpen = true; applyView(); window.scrollTo(0, 0);
   $('an-title').textContent = title;
@@ -1271,7 +1287,7 @@ $('an-list').onclick = e => {
 function pickDeep(g) {
   const all = [...g.dead, ...g.trap, ...g.ok, ...g['risk-trap'], ...g['risk-dead']];
   if (!all.length) return null;
-  const u = new Set(used), deadSet = new Set(g.dead);
+  const u = new CSet(used), deadSet = new Set(g.dead);
   const cands = all.map(w => {
     const on = avail(w.split(' ')[1], w, u, 20), t = trapSet.has(w) ? 1 : 0;
     const rk = deadSet.has(w) ? null : risky(w, u);   // kiểm tra rủi ro cho cả từ bẫy
@@ -1378,7 +1394,7 @@ function eval3(w, u) {
 }
 function classify3(list) {
   const g = { dead: [], trap: [], ok: [], 'risk-trap': [], 'risk-dead': [] }, info = new Map();
-  const u = new Set(used);
+  const u = new CSet(used);
   const cs = list.slice().sort((a, b) => avail(a.split(' ')[1], a, u, 50) - avail(b.split(' ')[1], b, u, 50));
   const dl = performance.now() + 1200;
   for (const w of cs) {
@@ -1417,6 +1433,9 @@ const chip = (full, kind) =>
 
 function pick(w, el) {
   mine.add(w); opp.delete(w); used.add(w); updCnt();
+  const cw = cwc(w);   // từ đã dùng thì bỏ khỏi danh sách gợi ý ngay
+  document.querySelectorAll('#wd-suggest .chip, #wd-ai-alt .chip').forEach(c => { if (c !== el && cwc(c.dataset.full || '') === cw) c.remove(); });
+  if (el && el.closest && el.closest('#wd-suggest, #wd-ai-alt')) el.remove();
   if (el) el.classList.add(el.id === 'wd-ai-best' ? 'wd-picked-self' : 'picked');
   if (el && el.id === 'wd-ai-best') $('wd-ai-row').classList.add('wd-picked');
 }
@@ -1472,7 +1491,8 @@ function render() {
   if (!dictReady) { box.innerHTML = '<div class="empty">Đang tải kho từ...</div>'; setAI(null); return; }
   const n = norm(curWord), p = n.split(' ');
   if (p.length !== 2) { box.innerHTML = '<div class="empty">Từ không hợp lệ (cần đúng 2 âm tiết)</div>'; setAI(null); return; }
-  const list = (byFirst.get(p[1]) || []).filter(w => w !== n && !used.has(w));
+  const cn = cwc(n);
+  const list = (byFirst.get(p[1]) || []).filter(w => cwc(w) !== cn && !used.has(w));
   if (!list.length) { box.innerHTML = `<div class="empty err">Hết từ nối cho “${esc(p[1])}”</div>`; setAI(null); return; }
 
   let g, info3;
