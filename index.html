@@ -440,10 +440,22 @@ const canonW = w => w.split(' ').map(canonSyl).join(' ');
 // Tập từ đã dùng: so khớp theo dạng chuẩn (hoà/hòa, thuỷ/thủy... coi là một) nên không lọt từ đã dùng
 const _cwCache = new Map();
 const cwc = w => { let r = _cwCache.get(w); if (r === undefined) { r = canonW(w); _cwCache.set(w, r); } return r; };
+// Chỉ mục theo dạng chuẩn: nối từ bất kể kiểu đặt dấu (hoà/hòa), và đánh dấu đã dùng cho mọi biến thể
+let succIdx = null, varIdx = null;
+const _csCache = new Map(), NOWORDS = [];
+const csyl = x => { let r = _csCache.get(x); if (r === undefined) { r = canonSyl(x); _csCache.set(x, r); } return r; };
+function buildIdx() {
+  succIdx = new Map(); varIdx = new Map();
+  for (const [k, l] of byFirst) {
+    const c = csyl(k); let a = succIdx.get(c); if (!a) succIdx.set(c, a = []);
+    for (const w of l) { a.push(w); const cw = cwc(w); let v = varIdx.get(cw); if (!v) varIdx.set(cw, v = []); v.push(w); }
+  }
+}
+const succ = x => { if (!succIdx) buildIdx(); return succIdx.get(csyl(x)) || NOWORDS; };
+const variantsOf = w => { if (!varIdx) buildIdx(); return varIdx.get(cwc(w)); };
 class CSet extends Set {
-  add(w) { return super.add(cwc(w)); }
-  has(w) { return super.has(cwc(w)); }
-  delete(w) { return super.delete(cwc(w)); }
+  add(w) { super.add(w); super.add(cwc(w)); const v = variantsOf(w); if (v) for (const x of v) super.add(x); return this; }
+  delete(w) { super.delete(w); super.delete(cwc(w)); const v = variantsOf(w); if (v) for (const x of v) super.delete(x); return true; }
 }
 const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } };
@@ -491,7 +503,7 @@ function loadWords() {
     if (dictReady && key === wdLastKey) return;   // kho không đổi: khỏi dựng lại
     wdLastKey = key;
     const data = JSON.parse(wt); let ts = null; try { ts = JSON.parse(tt); } catch (e) {}
-    byFirst.clear(); trapSet.clear(); keyOf.clear(); allKeys.clear(); flagTrap.clear(); remoteSyl.clear(); offSyl.clear(); sylKeys.clear();
+    succIdx = varIdx = null; byFirst.clear(); trapSet.clear(); keyOf.clear(); allKeys.clear(); flagTrap.clear(); remoteSyl.clear(); offSyl.clear(); sylKeys.clear();
     for (const [k, v] of Object.entries(ts && !ts.error ? ts : {})) {
       const sy = typeof v === 'string' ? v : v && v.s;
       if (!sy) continue;
@@ -514,7 +526,7 @@ function loadWords() {
       seen.add(n);
       keyOf.set(n, k);
       if (!byFirst.has(p[0])) byFirst.set(p[0], []);
-      byFirst.get(p[0]).push(n);
+      byFirst.get(p[0]).push(n); succIdx = varIdx = null;
     }
     for (const n of seen) if (trapSylSet.has(lastSyl(n))) trapSet.add(n);   // từ kết thúc bằng âm tiết bẫy
     allSet = all; allSorted = null; allCanon = new Set(Array.from(all, canonW));
@@ -704,7 +716,11 @@ setInterval(pollQ, 800); pollQ();
 // ===== Nhận từ Nối Từ từ userscript (/live/<mã phòng>) =====
 function handleLive(d) {
   $('wd-dot').classList.remove('off');
-  if (d && d.word && d.t !== lastT) { lastT = d.t; onWord(d.word); }
+  if (d && d.word && d.t !== lastT) {
+    lastT = d.t;
+    try { onWord(d.word); }
+    catch (e) { console.error(e); try { curWord = d.word; $('wd-original').textContent = d.word; render(); } catch (e2) {} }
+  }
 }
 async function poll() {
   try { handleLive(await (await fetch(`${DB}/live/${encodeURIComponent(code)}.json`, { cache: 'no-store' })).json()); }
@@ -860,7 +876,7 @@ async function addToKho(n, trap, quiet) {
     if (trap) flagTrap.add(n);
     if (trap || trapSylSet.has(lastSyl(n))) trapSet.add(n);
     if (!byFirst.has(p[0])) byFirst.set(p[0], []);
-    byFirst.get(p[0]).push(n);
+    byFirst.get(p[0]).push(n); succIdx = varIdx = null;
   }
   allSet.add(n); allCanon.add(canonW(n)); allSorted = null; totalWords = allSet.size; showTotal(); setStatus();
   unknown = unknown.filter(u => u.w !== n); saveUnknown(); renderUnknown();
@@ -958,7 +974,7 @@ async function deleteWord(n) {
   wordSet.delete(n); allSet.delete(n); allCanon.delete(canonW(n)); allSorted = null;
   if (n.split(' ').length === 2) {
     const f0 = n.split(' ')[0], l = byFirst.get(f0), cn = canonW(n);
-    if (l) { const rest = l.filter(x => x !== n); byFirst.set(f0, rest); if (!rest.some(x => canonW(x) === cn)) canonSet.delete(cn); }
+    if (l) { const rest = l.filter(x => x !== n); byFirst.set(f0, rest); succIdx = varIdx = null; if (!rest.some(x => canonW(x) === cn)) canonSet.delete(cn); }
     else canonSet.delete(cn);
   }
   trapSet.delete(n); flagTrap.delete(n); keyOf.delete(n); allKeys.delete(n);
@@ -1151,44 +1167,102 @@ function renderHist() {
 const AI_WIN = 1000, BUDGET = 800, TIMEOUT = { t: 1 };   // BUDGET: 1500 -> 800ms
 let deadline = 0, nodes = 0;
 function avail(ns, ex, u, lim) {
-  const l = byFirst.get(ns); if (!l) return 0; let c = 0;
+  const l = succ(ns); if (!l.length) return 0; let c = 0;
   for (const w of l) if (w !== ex && !u.has(w) && ++c >= lim) return c;
   return c;
 }
-function opts(word, u) { return (byFirst.get(word.split(' ')[1]) || []).filter(w => w !== word && !u.has(w)); }
+function opts(word, u) { return succ(word.split(' ')[1]).filter(w => w !== word && !u.has(w)); }
+// Phân tích ngược toàn đồ thị âm tiết (như trò Geography): nhãn 1 = ai phải đi từ âm tiết này là THUA, 2 = THẮNG.
+// Âm tiết hết đường → thua; âm tiết có đường sang âm tiết thua → thắng; mọi đường đều sang âm tiết thắng → thua.
+// Đây là nền để AI nhìn xa hơn độ sâu tìm kiếm (từ bẫy, chuỗi ép dài, đảo ngược đều dồn về dạng này).
+let lbl = null;
+const _lastCache = new Map();
+const lastC = w => { let r = _lastCache.get(w); if (r === undefined) { r = csyl(w.slice(w.lastIndexOf(' ') + 1)); _lastCache.set(w, r); } return r; };
+function computeLabels(u) {
+  const out = new Map(), preds = new Map();
+  for (const [k, l] of byFirst) {
+    const a = csyl(k);
+    for (const w of l) {
+      if (u.has(w)) continue;
+      const b = lastC(w);
+      out.set(a, (out.get(a) || 0) + 1);
+      if (!out.has(b)) out.set(b, 0);
+      let pl = preds.get(b); if (!pl) preds.set(b, pl = []);
+      pl.push(a);
+    }
+  }
+  const L = new Map(), q = [];
+  for (const [sy, c] of out) if (c === 0) { L.set(sy, 1); q.push(sy); }
+  while (q.length) {
+    const sy = q.pop(), st = L.get(sy);
+    for (const pr of preds.get(sy) || []) {
+      if (L.has(pr)) continue;
+      if (st === 1) { L.set(pr, 2); q.push(pr); }
+      else { const c = out.get(pr) - 1; out.set(pr, c); if (c === 0) { L.set(pr, 1); q.push(pr); } }
+    }
+  }
+  return L;
+}
+// Đòn ép: khi người đi chỉ còn 1-2 từ (thường sau từ bẫy / từ đảo ngược) thì không tính vào độ sâu, đi tiếp tới cùng
+const EXT_MAX = 6; let extN = 0;
 function search(word, u, depth, oppMove, alpha, beta) {
   if ((++nodes & 255) === 0 && performance.now() > deadline) throw TIMEOUT;
   const o = opts(word, u);
   if (!o.length) return oppMove ? AI_WIN + depth : -(AI_WIN + depth);
   const info = [];
   for (const w of o) {
-    const rc = avail(w.split(' ')[1], w, u, 5);   // 3 -> 5
+    const ls = w.split(' ')[1];
+    const rc = avail(ls, w, u, 5);   // 3 -> 5
     if (rc === 0) return oppMove ? -(AI_WIN + depth - 1) : (AI_WIN + depth - 1);
-    info.push({ w, rc, t: trapSet.has(w) ? 1 : 0 });
+    info.push({ w, rc, t: trapSet.has(w) ? 1 : 0, l: lbl ? (lbl.get(csyl(ls)) || 0) : 0 });
   }
-  if (depth <= 0) {
+  const forced = o.length <= 2 && extN < EXT_MAX;
+  if (depth <= 0 && !forced) {
+    const L0 = lbl ? lbl.get(csyl(word.split(' ')[1])) : 0;   // người sắp đi đang đứng ở âm tiết thắng/thua theo phân tích ngược
+    if (L0) return (L0 === 1) === !!oppMove ? 600 : -600;
     let tr = 0, near = 0;
     for (const x of info) { if (x.t) tr++; if (x.rc === 1) near++; }
     const adv = Math.min(o.length, 12) * 6 + Math.min(tr, 5) * 12 + Math.min(near, 4) * 20;
     return oppMove ? -adv : adv;
   }
-  info.sort((a, b) => (b.t - a.t) || (a.rc - b.rc));
+  info.sort((a, b) => ((b.l === 1) - (a.l === 1)) || ((a.l === 2) - (b.l === 2)) || (b.t - a.t) || (a.rc - b.rc));
+  // Từ đảo ngược (A B → B A) luôn được xét đầu tiên, không bị cắt: đây là đòn trả lời/ép quan trọng
+  const rvc = cwc(word.split(' ').reverse().join(' '));
+  if (varIdx && varIdx.has(rvc)) { const k = info.findIndex(x => cwc(x.w) === rvc); if (k > 0) info.unshift(info.splice(k, 1)[0]); }
   // Đối thủ: xét gần hết nước để không bỏ sót đòn ép thua; phía mình: cắt bớt
-  const n = oppMove ? Math.min(40, info.length) : Math.min(depth >= 3 ? 14 : 10, info.length);
+  const n = oppMove ? Math.min(40, info.length) : (info.length <= 24 ? info.length : Math.min(depth >= 3 ? 14 : 10, info.length));   // ít nước (cuối chuỗi) thì xét hết, không cắt
   let b = oppMove ? Infinity : -Infinity;
-  for (let i = 0; i < n; i++) {
-    const w = info[i].w; u.add(w);
-    let s; try { s = search(w, u, depth - 1, !oppMove, alpha, beta); } finally { u.delete(w); }
-    if (oppMove) { if (s < b) b = s; if (b < beta) beta = b; }
-    else { if (s > b) b = s; if (b > alpha) alpha = b; }
-    if (beta <= alpha) break;
-  }
+  if (forced) extN++;
+  try {
+    for (let i = 0; i < n; i++) {
+      const w = info[i].w; u.add(w);
+      let s; try { s = search(w, u, forced ? depth : depth - 1, !oppMove, alpha, beta); } finally { u.delete(w); }
+      if (oppMove) { if (s < b) b = s; if (b < beta) beta = b; }
+      else { if (s > b) b = s; if (b > alpha) alpha = b; }
+      if (beta <= alpha) break;
+    }
+  } finally { if (forced) extN--; }
   return b;
+}
+// Phân tích đòn ép của một nước: đối thủ còn mấy từ, có từ đảo ngược không, mọi đáp án có bị cụt ngay không
+function forceInfo(w, u) {
+  u.add(w);
+  try {
+    const o = opts(w, u);
+    const rc = cwc(w.split(' ').reverse().join(' '));
+    let rev = null, dead = 0;
+    for (const x of o) {
+      if (cwc(x) === rc) rev = x;
+      u.add(x);
+      try { if (opts(x, u).some(r => avail(r.split(' ')[1], r, u, 1) === 0)) dead++; } finally { u.delete(x); }
+    }
+    return { n: o.length, dead, rev, all: o.length > 0 && dead === o.length };
+  } finally { u.delete(w); }
 }
 const disp = v => v >= 900 ? 999 : v <= -900 ? -999 : Math.round(v);
 const deadEnd = (w, u) => avail(w.split(' ')[1], w, u, 1) === 0;
 function risky(w, u) {
-  const a = (byFirst.get(w.split(' ')[1]) || []).filter(x => !u.has(x));
+  const a = succ(w.split(' ')[1]).filter(x => !u.has(x));
   if (!a.length) return null;
   if (a.some(x => deadEnd(x, u))) return 'risk-dead';
   if (a.some(x => trapSet.has(x))) return 'risk-trap';
@@ -1207,8 +1281,9 @@ function classify(list) {
 const PLY_MS = 250;   // thời gian tính cho mỗi nước trong chuỗi
 const kindOfW = (w, u) => trapSet.has(w) ? 'trap' : deadEnd(w, u) ? 'dead' : (risky(w, u) || 'ok');
 function bestMove(word, u, oppMove, o) {
-  const info = o.map(w => ({ w, rc: avail(w.split(' ')[1], w, u, 5), t: trapSet.has(w) ? 1 : 0 }))
-    .sort((a, b) => (b.t - a.t) || (a.rc - b.rc)).slice(0, 40);
+  lbl = computeLabels(u);
+  const info = o.map(w => ({ w, rc: avail(w.split(' ')[1], w, u, 5), t: trapSet.has(w) ? 1 : 0, l: lbl.get(lastC(w)) || 0 }))
+    .sort((a, b) => ((a.rc === 0) !== (b.rc === 0) ? (a.rc === 0 ? -1 : 1) : 0) || ((b.l === 1) - (a.l === 1)) || ((a.l === 2) - (b.l === 2)) || (b.t - a.t) || (a.rc - b.rc)).slice(0, o.length <= 60 ? o.length : 40);   // nước thắng ngay (đối thủ cụt) luôn được xét đầu tiên
   let sc = null;
   for (let d = 1; d <= 20; d++) {
     deadline = performance.now() + PLY_MS; nodes = 0;
@@ -1288,12 +1363,14 @@ function pickDeep(g) {
   const all = [...g.dead, ...g.trap, ...g.ok, ...g['risk-trap'], ...g['risk-dead']];
   if (!all.length) return null;
   const u = new CSet(used), deadSet = new Set(g.dead);
+  lbl = computeLabels(u);
   const cands = all.map(w => {
     const on = avail(w.split(' ')[1], w, u, 20), t = trapSet.has(w) ? 1 : 0;
     const rk = deadSet.has(w) ? null : risky(w, u);   // kiểm tra rủi ro cho cả từ bẫy
     const pen = rk === 'risk-dead' ? 600 : rk === 'risk-trap' ? 200 : 0;
-    return { w, rk, bonus: t * 40 + (20 - on) * 4 - pen,
-             key: (deadSet.has(w) ? 1000 : 0) + t * 200 - on - pen };
+    const lb = lbl.get(lastC(w)) || 0, lv = lb === 1 ? 1 : lb === 2 ? -1 : 0;   // đưa đối thủ vào âm tiết thua / thắng
+    return { w, rk, bonus: t * 40 + (20 - on) * 4 - pen + lv * 60,
+             key: (deadSet.has(w) ? 1000 : 0) + lv * 800 + t * 200 - on - pen };
   }).sort((a, b) => b.key - a.key).slice(0, 60);
   deadline = performance.now() + BUDGET; nodes = 0;
   let res = null, reached = 0;
@@ -1321,7 +1398,15 @@ function pickDeep(g) {
   if (top.raw >= 900) {
     const plies = reached - (top.raw - AI_WIN), m = Math.max(1, Math.round((plies + 1) / 2));
     if (m <= 1 || kind === 'dead') { kind = 'dead'; why = '✓ Cụt đường ngay — đối thủ hết nước nối'; }
-    else { if (kind === 'ok' || kind.startsWith('risk')) kind = 'trap'; why = `★ Thắng ép sau ${m} nước của bạn (sâu ${reached})`; }
+    else {
+      if (kind === 'ok' || kind.startsWith('risk')) kind = 'trap';
+      const fi = forceInfo(top.w, u), pre = trapSet.has(top.w) ? '★ Từ bẫy' : '★ Ép';
+      if (fi.n === 1 && fi.rev) why = `↔ Đảo ngược: đối thủ buộc phải đánh “${fi.rev}” → thắng ép sau ≥${m} nước (sâu ${reached})`;
+      else if (fi.n === 1) why = `${pre}: đối thủ chỉ còn 1 từ → thắng ép sau ≥${m} nước (sâu ${reached})`;
+      else if (fi.rev && fi.all) why = `↔ Đảo ngược “${fi.rev}” cũng không cứu được: mọi đáp án đều bị cụt (sâu ${reached})`;
+      else if (fi.all) why = `${pre}: mọi đáp án của đối thủ đều bị cụt ngay (sâu ${reached})`;
+      else why = `${pre}: thắng ép sau ≥${m} nước của bạn (sâu ${reached})`;
+    }
   } else if (top.raw <= -900) why = `⚠ Mọi nước đều có thể bị ép thua (sâu ${reached})`;
   else if (kind.startsWith('risk')) why = `⚠ Mọi nước đều rủi ro, đây là nước ít xấu nhất (sâu ${reached})`;
   else why = `Đã kiểm tra ${reached} lượt, không có đòn ép thua`;
@@ -1443,7 +1528,7 @@ function pick(w, el) {
 let sheetFull = '', sheetEl = null;
 function openSheet(full, el) {
   const key = full.split(' ')[1];
-  const list = (byFirst.get(key) || []).filter(w => !used.has(w));
+  const list = succ(key).filter(w => !used.has(w));
   sheetFull = full; sheetEl = el;
   $('sheet-title').textContent = '“' + key + '” · ' + list.length + ' từ';
   const g = classify(list);
@@ -1491,8 +1576,21 @@ function render() {
   if (!dictReady) { box.innerHTML = '<div class="empty">Đang tải kho từ...</div>'; setAI(null); return; }
   const n = norm(curWord), p = n.split(' ');
   if (p.length !== 2) { box.innerHTML = '<div class="empty">Từ không hợp lệ (cần đúng 2 âm tiết)</div>'; setAI(null); return; }
+  // Bỏ ngay gợi ý của từ cũ (không để lại khi tính lâu hoặc lỗi), rồi tính sau khi đã vẽ
+  box.innerHTML = '<div class="empty">Đang tính gợi ý…</div>';
+  { const b0 = $('wd-ai-best'); $('wd-ai-row').className = 'k-ok'; b0.textContent = '…'; b0.onclick = null; b0.title = '';
+    $('wd-ai-reason').textContent = 'Đang tính…'; $('wd-ai-alt').innerHTML = ''; $('wd-alt-wrap').hidden = true; $('wd-why').textContent = ''; $('wd-stats').hidden = true; }
+  const tok0 = renderTok;
+  setTimeout(() => {
+    if (tok0 !== renderTok) return;
+    try { renderNow(n, p, tok0); }
+    catch (e) { console.error(e); if (tok0 === renderTok) { box.innerHTML = '<div class="empty err">Lỗi khi tính gợi ý, thử gửi lại từ</div>'; setAI(null); } }
+  }, 0);
+}
+function renderNow(n, p, tok0) {
+  const box = $('wd-suggest');
   const cn = cwc(n);
-  const list = (byFirst.get(p[1]) || []).filter(w => cwc(w) !== cn && !used.has(w));
+  const list = succ(p[1]).filter(w => cwc(w) !== cn && !used.has(w));
   if (!list.length) { box.innerHTML = `<div class="empty err">Hết từ nối cho “${esc(p[1])}”</div>`; setAI(null); return; }
 
   let g, info3;
@@ -1508,10 +1606,12 @@ function render() {
   if (p3) { const best3 = pick3(g, info3); setAI(best3); drawChips(best3); return; }
   const quick = quickPick(g);
   setAI(quick); drawChips(quick);            // hiện ngay
-  const tok = renderTok;
+  const tok = tok0;
   setTimeout(() => {                          // tính sâu sau khi đã vẽ xong
     if (tok !== renderTok) return;
-    const best = pickDeep(g);
+    let best;
+    try { best = pickDeep(g); }
+    catch (e) { console.error(e); if (tok === renderTok) $('wd-why').textContent = '⚠ Không tính sâu được, đang dùng gợi ý nhanh'; return; }
     if (tok !== renderTok) return;
     setAI(best); drawChips(best);
   }, 40);
