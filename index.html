@@ -437,6 +437,28 @@ const norm = w => (w || '').trim().toLowerCase().replace(/\s+/g, ' ').normalize(
 // Chuẩn hóa vị trí dấu thanh: hoà = hòa, thuý = thúy
 const canonSyl = s => { let tone = ''; const b = (s || '').toLowerCase().normalize('NFD').replace(/[\u0300\u0301\u0303\u0309\u0323]/g, m => { tone = m; return ''; }).normalize('NFC'); return b + tone; };
 const canonW = w => w.split(' ').map(canonSyl).join(' ');
+// canonSyl để dấu thanh ở CUỐI âm tiết (dạng so sánh nội bộ) -> khi sao chép phải đặt lại dấu lên đúng nguyên âm, nếu không chữ bị lỗi
+const sylDisp = new Map();
+const dispSyl = c => {
+  if (sylDisp.has(c)) return sylDisp.get(c);
+  const m = /^(.*?)([\u0300\u0301\u0303\u0309\u0323])$/.exec(c);
+  if (!m) return c.normalize('NFC');
+  const base = m[1].normalize('NFC'), tone = m[2];
+  const V = 'aăâeêioôơuưy', plain = ch => ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace('đ', 'd');
+  const isV = ch => V.includes(ch);
+  const chars = Array.from(base); let i = 0;
+  if (chars[0] === 'q' && chars[1] === 'u') i = 2;                                   // qu-: u thuộc phụ âm
+  else if (chars[0] === 'g' && chars[1] === 'i' && chars.length > 2 && isV(chars[2])) i = 2;   // gi-: i thuộc phụ âm
+  while (i < chars.length && !isV(chars[i])) i++;
+  let j = i; while (j < chars.length && isV(chars[j])) j++;
+  const idx = []; for (let k = i; k < j; k++) idx.push(k);
+  if (!idx.length) return base;
+  let pos = idx.find(k => 'ăâêôơư'.includes(chars[k]));                              // ưu tiên nguyên âm có dấu phụ
+  if (pos === undefined) pos = idx.length === 1 ? idx[0] : (j < chars.length ? idx[idx.length - 1] : (/^(oa|oe|uy)$/.test(idx.map(k => chars[k]).join('')) ? idx[1] : idx[0]));
+  if (idx.length > 1 && chars[idx[0]] === 'ư' && chars[idx[1]] === 'ơ') pos = idx[1];
+  chars[pos] = (chars[pos] + tone).normalize('NFC');
+  return chars.join('');
+};
 // Tập từ đã dùng: so khớp theo dạng chuẩn (hoà/hòa, thuỷ/thủy... coi là một) nên không lọt từ đã dùng
 const _cwCache = new Map();
 const cwc = w => { let r = _cwCache.get(w); if (r === undefined) { r = canonW(w); _cwCache.set(w, r); } return r; };
@@ -476,6 +498,7 @@ $('code-in').onchange = () => {
 
 // ===== Kho từ =====
 const TRAP_SYL_DEFAULT = `ách ải án ất ấy báu bấc bần bâu bậu bệch bên bền bếp bích biền bọc bối bôn bu bướm cạ cáng cảu cặn cậu chạc chài chát chét chiêng choàng chông chốt chờ chù chùa chùm chuyền chước chướng cóp cối cốm cỡ cơn cuội cút cứ cước cược cữu dán dạn dạng dạt dăm dậy diệp díp dịp dìu dò dọc dõi dốt dột dừng đác đai đam đạm đao đảo đạp đạt đáy đắp đậm đẩy đẽo đỉa địch điểu điệu đó đoàn đoảng đoi đốm đốn độn đống đới đù đực gạc gãy găm gắn gấm giành giậu giẻ giời gòn gội hạc hái hạm han hãn hanh hão hẩm he hẹ hèm hẹn hiên hò hoạn hoắc hoặc họp hởi huống hụt huy hửng hứng ỉ kẽm kép kẹp kha khan khanh khẩu kheo khế khỉ khoác khỏi khói khốc khớp khuẩn kị kiệm kiếp kiệu kỵ lãn lảy lạy lặt lé lệch liễm liễu loá loài lóc loét lọi lọng lốt lơi lui lụt lụy lữ lứa lừng lượn lựu lỵ mại mảng mào mảy mắn mẩn mè mẻ mẽ mé mẹt mề miệng miêu mó mõm mòn mọng mộ mối mồm mống mơ mủi muỗi muộn mút mửa mức mươi mướp mượt nạ nách nái nại nào nạp náu nay nãy nén nẻo nể nệ nến ngạch ngài ngàn ngạn ngào ngát ngấu nghẽn nghê nghệch nghiệm ngoằng ngoẹo ngòng ngổn nguội ngừa nhạn nhánh nhẩn nhẽ nhện nhi nhì nhiêu nhịn nho nhọ nhon nhóp nhợt nhủ nhuệ nhúm nhún nhùng nhụng nhuộm nhừ nhược nịch ninh nọ nóc nọc nòi nôi nôm nồm núi nung núp nữa nực nướng ổn ớ phả phai phào phất phật phiệt phiếu phổi phông phớt phút phức quãng quáng quắp quẩn quẫn què quế quyên rạ rái ráy rắm rầy rẫy rê rể rết ri riêng rọi rộ rốt rúng rứt sả sạc sách sải sáp sắt sẻ sen sét siết sọ soái sợi sụ sủa suất suối suốt súy sữa sương tạc tải tan tạng tặc tằm tấm tấn tầng tẻ tể tệ tết thán thẳm thặng thận thệ thềm thiếp thiều thoa thoại thoảng thòi thọt thố thùa thuận thuật thủng thuyên tía tiệc tiệp tim toả toát toi tót tội trạch trai trảm trầu trẹo trề trệ trịch triện trỏ trụ truỵ trụy truyện trừ trượt tú tụng tuỷ tủy uế ủi uống út vã vạ vạc vách vãi vãn vạt váy vẫn vẩy vẽ vế vía viết vó voi vọng vùi vút vữa vựa vựng xạ xát xắn xén xế xị xiêm xiết xo xót xới xù xuyến xưởng`.split(/\s+/).filter(Boolean);
+TRAP_SYL_DEFAULT.forEach(x => sylDisp.set(canonSyl(x), x.normalize('NFC')));
 let trapSylSet = new Set(TRAP_SYL_DEFAULT.map(canonSyl));
 const remoteSyl = new Set(), keyOf = new Map(), allKeys = new Map(), flagTrap = new Set(), sylKeys = new Map();
 const lastSyl = n => canonSyl(n.slice(n.lastIndexOf(' ') + 1));
@@ -509,7 +532,7 @@ function loadWords() {
       if (!sy) continue;
       const c = canonSyl(norm(sy));
       if (v && typeof v === 'object' && v.off) { offSyl.add(c); continue; }   // bản ghi 'đã xóa âm bẫy có sẵn'
-      remoteSyl.add(c); if (!sylKeys.has(c)) sylKeys.set(c, []); sylKeys.get(c).push(k);
+      sylDisp.set(c, norm(sy)); remoteSyl.add(c); if (!sylKeys.has(c)) sylKeys.set(c, []); sylKeys.get(c).push(k);
     }
     trapSylSet = calcTrapSyl();
     const seen = new Set(), all = new Set();
@@ -1068,7 +1091,7 @@ $('untrap-btn').onclick = async () => {
     showTrapN(); $('trap-in').value = ''; trapMsg('✓ Đã bỏ đánh dấu “' + sy + '”', 'ok'); if (curWord) render(); if (mgrOpen) doSearch();
   } catch (e) { trapMsg('Không ghi được lên kho', 'err'); }
 };
-$('trap-copy').onclick = () => copyText(Array.from(trapSylSet).join('\n'))
+$('trap-copy').onclick = () => copyText(Array.from(trapSylSet).map(dispSyl).join('\n'))
   .then(ok => toast(ok ? '✓ Đã chép ' + trapSylSet.size + ' âm cuối' : 'Không chép được', ok ? 'var(--good)' : 'var(--bad)'));
 
 // Tải tất cả các từ hiện có (cả từ > 2 âm tiết) thành file .txt
@@ -1131,7 +1154,7 @@ async function submitTrap() {
         const r = await fetch(DB + '/trapsyl.json', { method: 'POST', body: JSON.stringify({ s: sy }) });
         if (!r.ok) throw 0;
         const j = await r.json().catch(() => null), c = canonSyl(sy);
-        remoteSyl.add(c); if (j && j.name) sylKeys.set(c, [j.name]); applyTrapSyl(c);
+        sylDisp.set(c, norm(sy)); remoteSyl.add(c); if (j && j.name) sylKeys.set(c, [j.name]); applyTrapSyl(c);
       } catch (e) { failed.push(sy); }
     }),
     ...flag.map(async w => { try { await setTrapFlag(w, true); } catch (e) { failed.push(w); } }),
